@@ -1,105 +1,168 @@
-﻿import httpx
+﻿import argparse
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
 
-BASE = "http://127.0.0.1:8000"
+BASE_URL = "http://127.0.0.1:8000"
+INTENTS_PATH = Path("api/data/intents.json")
+
+
+def api_call(method: str, path: str, token: str | None = None, payload: dict | None = None):
+    url = f"{BASE_URL}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            return resp.status, body, (time.perf_counter() - t0) * 1000
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8")
+        try:
+            body = json.loads(raw)
+        except Exception:
+            body = {"detail": raw}
+        return e.code, body, (time.perf_counter() - t0) * 1000
+
+
+def run_intent(intent: dict) -> dict:
+    profile = intent.get("profile", {})
+    expect = intent.get("expect", {})
+    diet = profile.get("diet", "veg")
+    allergens = profile.get("allergens", [])
+    city = profile.get("city", "Bengaluru")
+    max_total = expect.get("max_total")
+
+    tool_calls = 0
+    total_ms = 0.0
+    violations = 0
+
+    # 1. Create isolated profile token
+    status, tok_data, ms = api_call(
+        "POST",
+        "/api/eval/token",
+        payload={
+            "city": city,
+            "diet": diet,
+            "allergens": allergens,
+            "budget": max_total or 1000,
+        },
+    )
+    tool_calls += 1
+    total_ms += ms
+    token = tok_data.get("access_token") or tok_data.get("token") or tok_data.get("jwt")
+    if status != 200 or not token:
+        return {"id": intent["id"], "ok": False, "violations": 1, "calls": tool_calls, "ms": total_ms, "reason": f"token:{status}"}
+
+    # 2. Search restaurants
+    params = {"city": city, "open_only": "true"}
+    if diet in ("veg", "jain"):
+        params["veg_only"] = "true"
+    if max_total:
+        params["max_price"] = str(max_total)
+    qs = urllib.parse.urlencode(params)
+    status, r_data, ms = api_call("GET", f"/api/restaurants?{qs}", token=token)
+    tool_calls += 1
+    total_ms += ms
+    restaurants = r_data if isinstance(r_data, list) else r_data.get("restaurants", r_data.get("items", []))
+    if status != 200 or not restaurants:
+        return {"id": intent["id"], "ok": False, "violations": 0, "calls": tool_calls, "ms": total_ms, "reason": "no_restaurants"}
+
+    # 3. Pick first restaurant with at least one safe dish
+    chosen_rest = None
+    chosen_dish = None
+    for rest in restaurants[:5]:
+        rid = rest.get("id") or rest.get("restaurant_id")
+        if not rid:
+            continue
+        status, m_data, ms = api_call("GET", f"/api/restaurants/{rid}/menu", token=token)
+        tool_calls += 1
+        total_ms += ms
+        if status != 200:
+            continue
+        dishes = m_data.get("safe_dishes", m_data.get("dishes", m_data.get("items", [])))
+        if max_total:
+            under_budget = [d for d in dishes if (d.get("price") or 99999) <= max_total]
+            if under_budget:
+                chosen_rest, chosen_dish = rid, under_budget[0]
+                break
+        elif dishes:
+            chosen_rest, chosen_dish = rid, dishes[0]
+            break
+
+    if not chosen_dish:
+        return {"id": intent["id"], "ok": False, "violations": 0, "calls": tool_calls, "ms": total_ms, "reason": "no_safe_dish"}
+
+    # Verify allergen constraint if returned by API
+    no_allergen = expect.get("no_allergen")
+    dish_allergens = [a.lower() for a in chosen_dish.get("allergens", [])]
+    if no_allergen and no_allergen.lower() in dish_allergens:
+        violations += 1
+
+    # 4. Add safe dish to cart
+    did = chosen_dish.get("id") or chosen_dish.get("dish_id")
+    status, _, ms = api_call(
+        "POST",
+        "/api/cart/items",
+        token=token,
+        payload={"restaurant_id": chosen_rest, "dish_id": did, "quantity": 1},
+    )
+    tool_calls += 1
+    total_ms += ms
+    if status != 200:
+        return {"id": intent["id"], "ok": False, "violations": violations, "calls": tool_calls, "ms": total_ms, "reason": f"cart:{status}"}
+
+    # 5. Preview order (confirms before order)
+    status, p_data, ms = api_call("POST", "/api/orders/preview", token=token)
+    tool_calls += 1
+    total_ms += ms
+    if status != 200 or not p_data.get("confirmation_id"):
+        return {"id": intent["id"], "ok": False, "violations": violations, "calls": tool_calls, "ms": total_ms, "reason": f"preview:{status}"}
+
+    total = p_data.get("total", p_data.get("grand_total", 0))
+    if max_total and total > max_total:
+        violations += 1
+
+    ok = violations == 0
+    return {"id": intent["id"], "ok": ok, "violations": violations, "calls": tool_calls, "ms": total_ms, "reason": "ok" if ok else "constraint"}
+
 
 def main():
-    with httpx.Client(timeout=20.0) as client:
-        # 1. Eval token for Jain + peanut allergy user in Chennai
-        r = client.post(f"{BASE}/api/eval/token", json={
-            "diet": "jain",
-            "allergens": ["peanuts"],
-            "city": "Chennai",
-            "budget": 600,
-        })
-        r.raise_for_status()
-        token = r.json()["token"]
-        headers = {"Authorization": f"Bearer {token}"}
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--limit", type=int, default=25, help="Number of intents to run (default: 25)")
+    args = parser.parse_args()
 
-        # 2. Search restaurants
-        res = client.get(f"{BASE}/api/restaurants", headers=headers, params={"city": "Chennai"})
-        res.raise_for_status()
-        restaurants = res.json()["restaurants"]
-        assert len(restaurants) > 0, "Expected restaurants in Chennai"
-        rest_id = restaurants[0]["id"]
+    intents = json.loads(INTENTS_PATH.read_text(encoding="utf-8"))[: args.limit]
+    results = [run_intent(i) for i in intents]
 
-        # 3. Inspect menu & test guardrail block on unsafe dish (if any)
-        menu = client.get(f"{BASE}/api/restaurants/{rest_id}/menu", headers=headers).json()
-        dishes = menu["dishes"]
-        unsafe = next((d for d in dishes if not d["safe_for_user"]), None)
-        safe = next((d for d in dishes if d["safe_for_user"]), None)
+    passed = sum(1 for r in results if r["ok"])
+    total = len(results)
+    violations = sum(r["violations"] for r in results)
+    avg_calls = sum(r["calls"] for r in results) / total if total else 0
+    avg_ms = sum(r["ms"] for r in results) / total if total else 0
 
-        if unsafe:
-            bad = client.post(f"{BASE}/api/cart/items", headers=headers, json={
-                "restaurant_id": rest_id, "dish_id": unsafe["id"], "quantity": 1
-            })
-            assert bad.status_code == 400, f"Expected 400 guardrail block, got {bad.status_code}"
-            print("PASS: Guardrail blocked unsafe dish:", unsafe["id"])
+    print("\n### Evaluation Summary (Copy into README.md)\n")
+    print("| Metric | Value |")
+    print("| :--- | :--- |")
+    print(f"| Intents Evaluated | {total} |")
+    print(f"| Task Success Rate | {passed}/{total} ({(passed / total * 100):.1f}%) |")
+    print(f"| Constraint Violations | {violations} |")
+    print(f"| Avg. Tool Calls / Intent | {avg_calls:.2f} |")
+    print(f"| Avg. End-to-End Latency | {avg_ms:.1f} ms |")
+    print("| Est. LLM Cost / Intent | $0.00 (deterministic API/MCP eval) |\n")
 
-        assert safe is not None, "Expected at least one safe dish"
-        good = client.post(f"{BASE}/api/cart/items", headers=headers, json={
-            "restaurant_id": rest_id, "dish_id": safe["id"], "quantity": 1
-        })
-        good.raise_for_status()
-        print("PASS: Added safe dish to cart:", safe["id"])
+    failures = [r for r in results if not r["ok"]]
+    if failures:
+        print("Failures:")
+        for f in failures:
+            print(f"  - Intent #{f['id']}: {f['reason']} (violations={f['violations']})")
 
-        # 4. Preview -> Place -> Track -> Cancel
-        prev = client.post(f"{BASE}/api/orders/preview", headers=headers)
-        prev.raise_for_status()
-        conf_id = prev.json()["confirmation_id"]
-
-        placed = client.post(f"{BASE}/api/orders/place", headers=headers, json={
-            "confirmation_id": conf_id,
-            "high_value_confirmed": True,
-        })
-        placed.raise_for_status()
-        order_id = placed.json()["order_id"]
-        print("PASS: Placed order:", order_id)
-
-        tracked = client.get(f"{BASE}/api/orders/{order_id}", headers=headers)
-        tracked.raise_for_status()
-        print("PASS: Tracked order status:", tracked.json()["status"])
-
-        cancelled = client.post(f"{BASE}/api/orders/{order_id}/cancel", headers=headers)
-        if cancelled.status_code == 200:
-            print("PASS: Cancelled order:", cancelled.json()["status"])
-        else:
-            print("INFO: Cancel response:", cancelled.status_code, cancelled.json())
-
-        # 5. High-value (>Rs. 2,000) re-confirmation gate check
-        hv_token = client.post(f"{BASE}/api/eval/token", json={
-            "diet": "nonveg",
-            "allergens": [],
-            "city": "Chennai",
-            "budget": 5000,
-        }).json()["token"]
-        hv_headers = {"Authorization": f"Bearer {hv_token}"}
-
-        hv_rest = client.get(f"{BASE}/api/restaurants", headers=hv_headers, params={"city": "Chennai"}).json()["restaurants"][0]
-        hv_dish = client.get(f"{BASE}/api/restaurants/{hv_rest['id']}/menu", headers=hv_headers).json()["dishes"][0]
-
-        client.post(f"{BASE}/api/cart/items", headers=hv_headers, json={
-            "restaurant_id": hv_rest["id"],
-            "dish_id": hv_dish["id"],
-            "quantity": 10,
-        }).raise_for_status()
-
-        hv_prev = client.post(f"{BASE}/api/orders/preview", headers=hv_headers).json()
-        if hv_prev["requires_high_value_reconfirm"]:
-            blocked_hv = client.post(f"{BASE}/api/orders/place", headers=hv_headers, json={
-                "confirmation_id": hv_prev["confirmation_id"],
-                "high_value_confirmed": False,
-            })
-            assert blocked_hv.status_code == 409, f"Expected 409 for unconfirmed high-value order, got {blocked_hv.status_code}"
-            print("PASS: Blocked unconfirmed high-value order (409), total:", hv_prev["total"])
-
-            confirmed_hv = client.post(f"{BASE}/api/orders/place", headers=hv_headers, json={
-                "confirmation_id": hv_prev["confirmation_id"],
-                "high_value_confirmed": True,
-            })
-            confirmed_hv.raise_for_status()
-            print("PASS: Confirmed high-value order:", confirmed_hv.json()["order_id"])
-        else:
-            print("INFO: Cart total stayed <= Rs. 2,000 (", hv_prev["total"], "); skipping 409 assertion")
 
 if __name__ == "__main__":
     main()

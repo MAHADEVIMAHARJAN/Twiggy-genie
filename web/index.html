@@ -1,0 +1,322 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Twiggy Genie - AI Food Ordering Agent</title>
+  <style>
+    :root { --bg: #0f1115; --panel: #171a21; --card: #1f2430; --text: #f3f4f6; --muted: #9ca3af; --accent: #ff6b2c; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; --border: #2d3343; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
+    h1 { margin: 0; font-size: 18px; }
+    .profile-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input, select, button { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.danger { background: transparent; border-color: var(--err); color: #fca5a5; }
+    main { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; padding: 16px; max-width: 1320px; margin: 0 auto; height: calc(100vh - 68px); }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } }
+    .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
+    .panel-header { padding: 12px 16px; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+    #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .msg { padding: 12px 14px; border-radius: 10px; max-width: 88%; line-height: 1.45; white-space: pre-wrap; }
+    .msg.user { align-self: flex-end; background: #2a3348; }
+    .msg.assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--border); }
+    .trace { margin-top: 8px; font-size: 11px; color: var(--muted); background: #12151c; padding: 8px; border-radius: 6px; font-family: ui-monospace, monospace; }
+    .composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
+    .composer input { flex: 1; }
+    .right-col { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; }
+    .section-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .cart-item { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px dashed var(--border); }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); }
+    .warn-box { background: rgba(245, 158, 11, 0.14); border: 1px solid var(--warn); color: #fde68a; padding: 10px; border-radius: 8px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Twiggy Genie</h1>
+    <div class="profile-bar">
+      <input id="apiBase" value="http://127.0.0.1:8000" style="width:185px" title="API Base URL" />
+      <select id="city">
+        <option value="Chennai" selected>Chennai</option>
+        <option value="Bengaluru">Bengaluru</option>
+        <option value="Mumbai">Mumbai</option>
+        <option value="Delhi">Delhi</option>
+        <option value="Hyderabad">Hyderabad</option>
+        <option value="Pune">Pune</option>
+      </select>
+      <select id="diet">
+        <option value="veg">veg</option>
+        <option value="jain">jain</option>
+        <option value="eggetarian">eggetarian</option>
+        <option value="nonveg">nonveg</option>
+      </select>
+      <input id="allergens" value="peanuts" placeholder="allergens (comma sep)" style="width:140px" />
+      <input id="budget" type="number" value="600" style="width:85px" />
+      <button id="btnToken" class="primary" type="button">New Profile Token</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="panel-header">
+        <span>Genie Chat (Streaming + Tool Trace)</span>
+        <span class="badge" id="tokenStatus">No token</span>
+      </div>
+      <div id="messages">
+        <div class="msg assistant">Hi Mahadevi! Click <strong>New Profile Token</strong> above, then try:
+- "Find spicy veg food in Chennai under Rs. 300"
+- "Show menu for R001"
+- "Add dish D0427"
+- "Preview my order"</div>
+      </div>
+      <div class="composer">
+        <input id="promptInput" placeholder="Ask Genie to find dishes, edit cart, preview, or order..." />
+        <button id="btnSend" class="primary" type="button">Send</button>
+      </div>
+    </section>
+
+    <div class="right-col">
+      <section class="panel">
+        <div class="panel-header">
+          <span>Live Cart & Confirmation</span>
+          <button id="btnRefresh" type="button">Refresh</button>
+        </div>
+        <div class="section-body" id="cartBody">
+          <div style="color:var(--muted);font-size:13px">Cart is empty.</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <span>Active Order Tracker</span>
+          <input id="orderIdInput" placeholder="ord_..." style="width:140px;padding:4px 8px" />
+        </div>
+        <div class="section-body" id="orderBody">
+          <button id="btnTrack" type="button">Track Order</button>
+          <button id="btnCancel" class="danger" type="button">Cancel Order</button>
+          <div id="orderStatusText" style="color:var(--muted);font-size:13px">No order tracked yet.</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    let token = "";
+    let lastRestaurantId = "";
+    let pendingConfirmationId = "";
+    let pendingHighValue = false;
+
+    const api = () => document.getElementById("apiBase").value.replace(/\/+$/, "");
+    const headers = () => Object.assign({ "Content-Type": "application/json" }, token ? { Authorization: "Bearer " + token } : {});
+
+    function appendMsg(role, text, trace) {
+      const box = document.getElementById("messages");
+      const div = document.createElement("div");
+      div.className = "msg " + role;
+      div.textContent = text;
+      if (trace) {
+        const t = document.createElement("div");
+        t.className = "trace";
+        t.textContent = trace;
+        div.appendChild(t);
+      }
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function createEvalSession() {
+      const body = {
+        city: document.getElementById("city").value,
+        diet: document.getElementById("diet").value,
+        allergens: document.getElementById("allergens").value.split(",").map(s => s.trim()).filter(Boolean),
+        budget: Number(document.getElementById("budget").value || 600),
+      };
+      try {
+        const res = await fetch(api() + "/api/eval/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok) return appendMsg("assistant", "Token error: " + JSON.stringify(data));
+        token = data.token;
+        document.getElementById("tokenStatus").textContent = "Active (" + body.diet + ")";
+        appendMsg("assistant", "Created isolated session for " + body.city + " (" + body.diet + ", allergens: " + (body.allergens.join(", ") || "none") + ", budget Rs. " + body.budget + ").");
+        refreshCart();
+      } catch (err) {
+        appendMsg("assistant", "Network/CORS error calling " + api() + "/api/eval/token: " + err.message);
+      }
+    }
+
+    function extractCode(text, prefix) {
+      const tokens = text.toUpperCase().split(/[^A-Z0-9]+/);
+      for (const tok of tokens) {
+        if (tok.startsWith(prefix) && tok.length > prefix.length) {
+          const rest = tok.slice(prefix.length);
+          if (/^[0-9]+$/.test(rest)) return tok;
+        }
+      }
+      return "";
+    }
+
+    function extractPrice(text) {
+      const m = text.match(/(?:under|below|rs\.?)\s*(\d+)/i);
+      return m ? m[1] : "";
+    }
+
+    async function sendPrompt() {
+      const input = document.getElementById("promptInput");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      appendMsg("user", text);
+      if (!token) await createEvalSession();
+
+      const lower = text.toLowerCase();
+      const traces = [];
+
+      try {
+        if (lower.startsWith("yes") && pendingConfirmationId) {
+          await placeConfirmedOrder(true);
+          return;
+        }
+        if (lower.includes("preview") || lower.includes("checkout")) {
+          traces.push("POST /api/orders/preview");
+          const r = await fetch(api() + "/api/orders/preview", { method: "POST", headers: headers() });
+          const d = await r.json();
+          if (!r.ok) return appendMsg("assistant", "Preview blocked: " + JSON.stringify(d), traces.join("\n"));
+          pendingConfirmationId = d.confirmation_id;
+          pendingHighValue = Boolean(d.requires_high_value_reconfirm);
+          const warn = pendingHighValue
+            ? "\nOrder is above Rs. 2,000 - please confirm high-value re-confirmation in the Cart panel."
+            : "\nReply 'yes' or click Place Order to confirm.";
+          appendMsg("assistant", "Preview ready (ID: " + d.confirmation_id + ") - Total: Rs. " + d.total + "." + warn, traces.join("\n"));
+          refreshCart();
+          return;
+        }
+        const dishId = extractCode(text, "D");
+        const restCode = extractCode(text, "R");
+        if (restCode) lastRestaurantId = restCode;
+        if (dishId && (lower.includes("add") || lower.includes("order"))) {
+          const restId = lastRestaurantId || "R001";
+          const qtyMatch = lower.match(/\b(\d+)\b/);
+          const qty = qtyMatch ? Number(qtyMatch[1]) : 1;
+          traces.push("POST /api/cart/items (" + restId + ", " + dishId + ", x" + qty + ")");
+          const r = await fetch(api() + "/api/cart/items", {
+            method: "POST",
+            headers: headers(),
+            body: JSON.stringify({ restaurant_id: restId, dish_id: dishId, quantity: qty })
+          });
+          const d = await r.json();
+          if (!r.ok) return appendMsg("assistant", "Guardrail blocked item: " + JSON.stringify(d), traces.join("\n"));
+          appendMsg("assistant", "Added " + qty + "x " + dishId + " from " + restId + ".", traces.join("\n"));
+          refreshCart();
+          return;
+        }
+        if (lower.includes("menu") && lastRestaurantId) {
+          traces.push("GET /api/restaurants/" + lastRestaurantId + "/menu");
+          const r = await fetch(api() + "/api/restaurants/" + lastRestaurantId + "/menu", { headers: headers() });
+          const d = await r.json();
+          const safe = (d.dishes || []).filter(x => x.safe_for_user).slice(0, 6);
+          const blocked = (d.dishes || []).filter(x => !x.safe_for_user).length;
+          const lines = safe.map(x => "- " + x.id + " - " + x.name + " (Rs. " + x.price + ")");
+          appendMsg("assistant", "Safe dishes at " + lastRestaurantId + " (" + blocked + " blocked by guardrails):\n" + (lines.join("\n") || "None"), traces.join("\n"));
+          return;
+        }
+        const city = document.getElementById("city").value;
+        const vegOnly = document.getElementById("diet").value !== "nonveg";
+        const maxPrice = extractPrice(lower);
+        const params = new URLSearchParams({ city: city, veg_only: String(vegOnly), open_only: "true" });
+        if (maxPrice) params.set("max_price", maxPrice);
+        traces.push("GET /api/restaurants?" + params.toString());
+        const r = await fetch(api() + "/api/restaurants?" + params.toString(), { headers: headers() });
+        const d = await r.json();
+        const list = (d.restaurants || []).slice(0, 5);
+        if (list.length) lastRestaurantId = list[0].id;
+        const lines = list.map(x => "- " + x.id + " - " + x.name + " (" + x.cuisine + ", " + x.rating + "*, ~" + x.eta_minutes + "m)");
+        appendMsg("assistant", "Top matches in " + city + ":\n" + (lines.join("\n") || "No open restaurants matched."), traces.join("\n"));
+      } catch (err) {
+        appendMsg("assistant", "Request error: " + err.message, traces.join("\n"));
+      }
+    }
+
+    async function refreshCart() {
+      if (!token) return;
+      const r = await fetch(api() + "/api/cart", { headers: headers() });
+      const d = await r.json();
+      const body = document.getElementById("cartBody");
+      const items = d.items || [];
+      if (!items.length) {
+        body.innerHTML = '<div style="color:var(--muted);font-size:13px">Cart is empty.</div>';
+        return;
+      }
+      const rows = items.map(i => '<div class="cart-item"><span>' + i.quantity + 'x ' + (i.dish_name || i.dish_id) + '</span><span>Rs. ' + (i.line_total ?? i.price) + '</span></div>').join("");
+      const hv = Number(d.total || 0) > 2000;
+      body.innerHTML = rows +
+        '<div class="cart-item"><strong>Total</strong><strong>Rs. ' + (d.total ?? d.subtotal ?? 0) + '</strong></div>' +
+        (hv ? '<div class="warn-box">Order exceeds Rs. 2,000. Check confirmation below before placing.</div><label style="font-size:12px"><input type="checkbox" id="hvCheck" /> I confirm this high-value order (> Rs. 2,000)</label>' : '') +
+        '<div style="display:flex;gap:8px;margin-top:6px"><button id="btnPreview" type="button">Preview Order</button><button id="btnPlace" class="primary" type="button">Place Order</button></div>';
+      document.getElementById("btnPreview").addEventListener("click", previewFromCart);
+      document.getElementById("btnPlace").addEventListener("click", placeFromCart);
+    }
+
+    async function previewFromCart() {
+      const r = await fetch(api() + "/api/orders/preview", { method: "POST", headers: headers() });
+      const d = await r.json();
+      if (!r.ok) return appendMsg("assistant", "Preview failed: " + JSON.stringify(d));
+      pendingConfirmationId = d.confirmation_id;
+      pendingHighValue = Boolean(d.requires_high_value_reconfirm);
+      appendMsg("assistant", "Preview created: " + d.confirmation_id + " (Total Rs. " + d.total + ", high-value reconfirm: " + pendingHighValue + ").");
+    }
+
+    async function placeFromCart() {
+      if (!pendingConfirmationId) await previewFromCart();
+      const hvBox = document.getElementById("hvCheck");
+      const confirmed = hvBox ? hvBox.checked : true;
+      await placeConfirmedOrder(confirmed);
+    }
+
+    async function placeConfirmedOrder(confirmed) {
+      const r = await fetch(api() + "/api/orders/place", {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ confirmation_id: pendingConfirmationId, high_value_confirmed: confirmed })
+      });
+      const d = await r.json();
+      if (!r.ok) return appendMsg("assistant", "Order blocked (" + r.status + "): " + JSON.stringify(d));
+      pendingConfirmationId = "";
+      document.getElementById("orderIdInput").value = d.order_id;
+      appendMsg("assistant", "Order placed: " + d.order_id + " (Status: " + d.status + ").");
+      refreshCart();
+      trackCurrentOrder();
+    }
+
+    async function trackCurrentOrder() {
+      const oid = document.getElementById("orderIdInput").value.trim();
+      if (!oid || !token) return;
+      const r = await fetch(api() + "/api/orders/" + oid, { headers: headers() });
+      const d = await r.json();
+      document.getElementById("orderStatusText").textContent = r.ok ? "Status: " + d.status + " | ETA: " + d.eta_minutes + "m | Total: Rs. " + d.total : JSON.stringify(d);
+    }
+
+    async function cancelCurrentOrder() {
+      const oid = document.getElementById("orderIdInput").value.trim();
+      if (!oid || !token) return;
+      const r = await fetch(api() + "/api/orders/" + oid + "/cancel", { method: "POST", headers: headers() });
+      const d = await r.json();
+      document.getElementById("orderStatusText").textContent = r.ok ? "Cancelled: " + d.status : JSON.stringify(d);
+    }
+
+    document.getElementById("btnToken").addEventListener("click", createEvalSession);
+    document.getElementById("btnSend").addEventListener("click", sendPrompt);
+    document.getElementById("btnRefresh").addEventListener("click", refreshCart);
+    document.getElementById("btnTrack").addEventListener("click", trackCurrentOrder);
+    document.getElementById("btnCancel").addEventListener("click", cancelCurrentOrder);
+    document.getElementById("promptInput").addEventListener("keydown", function(e) {
+      if (e.key === "Enter") sendPrompt();
+    });
+  </script>
+</body>
+</html>

@@ -73,6 +73,25 @@
         border-color: var(--err);
         color: #fca5a5;
       }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 8px 12px 0;
+        border-top: 1px solid var(--border);
+      }
+      .chip {
+        font-size: 12px;
+        padding: 5px 9px;
+        border-radius: 999px;
+        background: var(--card);
+        color: var(--text);
+        border: 1px solid var(--border);
+        cursor: pointer;
+      }
+      .chip:hover {
+        border-color: var(--accent);
+      }
       main {
         display: grid;
         grid-template-columns: 1.5fr 1fr;
@@ -140,8 +159,7 @@
       .composer {
         display: flex;
         gap: 8px;
-        padding: 12px;
-        border-top: 1px solid var(--border);
+        padding: 10px 12px 12px;
       }
       .composer input {
         flex: 1;
@@ -227,10 +245,29 @@
         </div>
         <div id="messages">
           <div class="msg assistant">
-            Hi Mahadevi! Click <strong>New Profile Token</strong> above, then
-            try: - "Find spicy veg food in Chennai under Rs. 300" - "Show menu
-            for R001" - "Add dish D0427" - "Preview my order"
+            Hi Mahadevi! Click <strong>New Profile Token</strong> above (or use
+            the quick buttons below): - "Find spicy veg food in Chennai under
+            Rs. 600" - "show menu for R018" (or click a restaurant chip) - "Add
+            dish D0427" - "Preview my order" then "yes"
           </div>
+        </div>
+        <div class="chips" id="quickChips">
+          <button
+            class="chip"
+            type="button"
+            data-prompt="Find spicy veg food in Chennai under Rs. 600"
+          >
+            Find spicy veg
+          </button>
+          <button class="chip" type="button" data-prompt="show menu for R018">
+            Show menu for R018
+          </button>
+          <button class="chip" type="button" data-prompt="Add dish D0427">
+            Add D0427
+          </button>
+          <button class="chip" type="button" data-prompt="Preview my order">
+            Preview order
+          </button>
         </div>
         <div class="composer">
           <input
@@ -389,11 +426,13 @@
         return m ? m[1] : "";
       }
 
-      async function sendPrompt() {
+      async function sendPrompt(overrideText) {
         const input = document.getElementById("promptInput");
-        const text = input.value.trim();
+        const text = (
+          typeof overrideText === "string" ? overrideText : input.value
+        ).trim();
         if (!text) return;
-        input.value = "";
+        if (typeof overrideText !== "string") input.value = "";
         appendMsg("user", text);
         if (!token) await createEvalSession();
 
@@ -499,7 +538,10 @@
                 " (" +
                 blocked +
                 " blocked by guardrails):\n" +
-                (lines.join("\n") || "None"),
+                (lines.join("\n") || "None") +
+                "\nTip: Type 'add dish " +
+                (safe[0]?.id || "D0427") +
+                "' or 'preview my order'.",
               traces.join("\n"),
             );
             return;
@@ -535,12 +577,16 @@
               (x.estimated_eta_minutes ?? x.eta_minutes ?? 25) +
               "m)",
           );
+          const topId = list[0]?.id || "R018";
           appendMsg(
             "assistant",
             "Top matches in " +
               city +
               ":\n" +
-              (lines.join("\n") || "No open restaurants matched."),
+              (lines.join("\n") || "No open restaurants matched.") +
+              "\nTip: Type 'show menu for " +
+              topId +
+              "' to view safe dishes.",
             traces.join("\n"),
           );
         } catch (err) {
@@ -680,7 +726,9 @@
       document
         .getElementById("btnToken")
         .addEventListener("click", createEvalSession);
-      document.getElementById("btnSend").addEventListener("click", sendPrompt);
+      document
+        .getElementById("btnSend")
+        .addEventListener("click", () => sendPrompt());
       document
         .getElementById("btnRefresh")
         .addEventListener("click", refreshCart);
@@ -695,6 +743,9 @@
         .addEventListener("keydown", function (e) {
           if (e.key === "Enter") sendPrompt();
         });
+      document.querySelectorAll("#quickChips .chip").forEach((btn) => {
+        btn.addEventListener("click", () => sendPrompt(btn.dataset.prompt));
+      });
     </script>
   </body>
 </html>

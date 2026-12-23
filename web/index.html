@@ -476,7 +476,7 @@
             refreshCart();
             return;
           }
-          if (lower.includes("menu") && lastRestaurantId) {
+          if ((lower.includes("menu") || restCode) && lastRestaurantId) {
             traces.push("GET /api/restaurants/" + lastRestaurantId + "/menu");
             const r = await fetch(
               api() + "/api/restaurants/" + lastRestaurantId + "/menu",
@@ -532,7 +532,7 @@
               ", " +
               x.rating +
               "*, ~" +
-              x.eta_minutes +
+              (x.estimated_eta_minutes ?? x.eta_minutes ?? 25) +
               "m)",
           );
           appendMsg(

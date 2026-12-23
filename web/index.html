@@ -280,18 +280,33 @@
     </main>
 
     <script>
+      const DEFAULT_API_BASE = "https://twiggy-genie-1-y0bq.onrender.com";
       let token = "";
       let lastRestaurantId = "";
       let pendingConfirmationId = "";
       let pendingHighValue = false;
 
-      const api = () =>
-        document.getElementById("apiBase").value.replace(/\/+$/, "");
+      const api = () => {
+        const el = document.getElementById("apiBase");
+        const raw = (el.value || "").trim() || DEFAULT_API_BASE;
+        const normalized = raw.replace(/\/+$/, "");
+        if (!el.value.trim()) el.value = normalized;
+        return normalized;
+      };
       const headers = () =>
         Object.assign(
           { "Content-Type": "application/json" },
           token ? { Authorization: "Bearer " + token } : {},
         );
+
+      async function readJsonSafe(res) {
+        const text = await res.text();
+        try {
+          return JSON.parse(text);
+        } catch {
+          return { detail: text || "HTTP " + res.status };
+        }
+      }
 
       function appendMsg(role, text, trace) {
         const box = document.getElementById("messages");
@@ -325,7 +340,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
           });
-          const data = await res.json();
+          const data = await readJsonSafe(res);
           if (!res.ok)
             return appendMsg(
               "assistant",
@@ -396,7 +411,7 @@
               method: "POST",
               headers: headers(),
             });
-            const d = await r.json();
+            const d = await readJsonSafe(r);
             if (!r.ok)
               return appendMsg(
                 "assistant",
@@ -446,7 +461,7 @@
                 quantity: qty,
               }),
             });
-            const d = await r.json();
+            const d = await readJsonSafe(r);
             if (!r.ok)
               return appendMsg(
                 "assistant",
@@ -467,7 +482,7 @@
               api() + "/api/restaurants/" + lastRestaurantId + "/menu",
               { headers: headers() },
             );
-            const d = await r.json();
+            const d = await readJsonSafe(r);
             const safe = (d.dishes || [])
               .filter((x) => x.safe_for_user)
               .slice(0, 6);
@@ -503,7 +518,7 @@
             api() + "/api/restaurants?" + params.toString(),
             { headers: headers() },
           );
-          const d = await r.json();
+          const d = await readJsonSafe(r);
           const list = (d.restaurants || []).slice(0, 5);
           if (list.length) lastRestaurantId = list[0].id;
           const lines = list.map(
@@ -540,7 +555,7 @@
       async function refreshCart() {
         if (!token) return;
         const r = await fetch(api() + "/api/cart", { headers: headers() });
-        const d = await r.json();
+        const d = await readJsonSafe(r);
         const body = document.getElementById("cartBody");
         const items = d.items || [];
         if (!items.length) {
@@ -583,7 +598,7 @@
           method: "POST",
           headers: headers(),
         });
-        const d = await r.json();
+        const d = await readJsonSafe(r);
         if (!r.ok)
           return appendMsg("assistant", "Preview failed: " + JSON.stringify(d));
         pendingConfirmationId = d.confirmation_id;
@@ -616,7 +631,7 @@
             high_value_confirmed: confirmed,
           }),
         });
-        const d = await r.json();
+        const d = await readJsonSafe(r);
         if (!r.ok)
           return appendMsg(
             "assistant",
@@ -638,7 +653,7 @@
         const r = await fetch(api() + "/api/orders/" + oid, {
           headers: headers(),
         });
-        const d = await r.json();
+        const d = await readJsonSafe(r);
         document.getElementById("orderStatusText").textContent = r.ok
           ? "Status: " +
             d.status +
@@ -656,7 +671,7 @@
           method: "POST",
           headers: headers(),
         });
-        const d = await r.json();
+        const d = await readJsonSafe(r);
         document.getElementById("orderStatusText").textContent = r.ok
           ? "Cancelled: " + d.status
           : JSON.stringify(d);
